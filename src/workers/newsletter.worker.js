@@ -80,11 +80,45 @@ newsletterWorker.on("completed", (job) => {
   console.log(`[${job.name}] Job ${job.id} completed:`, job.returnvalue);
 });
 
-newsletterWorker.on("failed", (job, err) => {
+newsletterWorker.on("failed", async (job, err) => {
   console.error(
     `[${job?.name ?? "unknown"}] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
-    err.message,
+    err?.message ?? err,
   );
+
+  // Mark delivery failed only after retry exhaustion
+  if (
+    job?.name === "deliver-newsletter" &&
+    job.data?.deliveryId &&
+    job.attemptsMade >= (job.opts.attempts ?? 1)
+  ) {
+    try {
+      const { rowCount } = await pool.query(
+        `
+        UPDATE newsletter_deliveries
+        SET status = 'failed',
+            error_message = $2,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1 AND status = 'pending'`,
+        [job.data.deliveryId, err?.message ?? String(err)],
+      );
+
+      if (rowCount === 1) {
+        console.log(
+          `Delivery ${job.data.deliveryId} exhausted retries and is marked failed in DB`,
+        );
+      } else {
+        console.warn(
+          `Delivery ${job.data.deliveryId} exhausted retries, but no pending row was updated`,
+        );
+      }
+    } catch (dbError) {
+      console.error(
+        "Failed to update exhausted delivery in PostgreSQL:",
+        dbError.message,
+      );
+    }
+  }
 });
 
 // Worker-level errors

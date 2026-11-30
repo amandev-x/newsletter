@@ -1,7 +1,7 @@
-// import { setTimeout as sleep } from "node:timers/promises";
-
+import { UnrecoverableError } from "bullmq";
 import pool from "../../db/db.js";
 import { sendEmail } from "../../services/emailSender.js";
+import { isTransientFailure } from "../../utils/email-errors.js";
 
 export async function deliverNewsletter(job) {
   const { newsletterId, storeId, deliveryId, recipientEmail } = job.data;
@@ -45,19 +45,12 @@ export async function deliverNewsletter(job) {
 
   
   try {
-    // await sleep(10_000);
-
     // 3. Mailtrap sandbox email delivery
     const deliveryResult = await sendEmail({
       recipientEmail,
       subject,
       body,
     });
-    // const deliveryResult = await simulateEmailDelivery({
-    //   recipientEmail,
-    //   subject,
-    //   body,
-    // });
 
     await pool.query(
       `
@@ -76,17 +69,22 @@ export async function deliverNewsletter(job) {
       newsletterId,
       attempts: deliveries[0].attempts,
       messageId: deliveryResult.messageId,
-      // deliveredAt: deliveryResult.deliveredAt
     };
   } catch (error) {
+    const isTransient = isTransientFailure(error)
+
     await pool.query(
       `
         UPDATE newsletter_deliveries
-         SET status = 'failed', error_message = $2,
+         SET status = $2, error_message = $3,
          updated_at = CURRENT_TIMESTAMP
         WHERE id = $1`,
-      [deliveryId, error.message],
+      [deliveryId, isTransient ? "pending": "failed", error.message],
     );
+
+    if (!isTransient) {
+      throw new UnrecoverableError(error.message)
+    }
 
     throw error;
   }

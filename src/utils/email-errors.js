@@ -16,13 +16,40 @@ const TRANSIENT_ERROR_PATTERNS = [
   "452 ",
 ];
 
+const PROVIDER_WIDE_ERROR_CODES = [
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+  "EAUTH",
+];
+
+const PROVIDER_WIDE_SMTP_CODES = [421, 454, 535];
+
 // error.message — the human-readable error.
 // error.code — Node.js or SMTP-related error code, such as ECONNRESET.
 // error.responseCode — SMTP response code, when available.
 // error.response — SMTP server response, when available.
 
 export function isTransientFailure(error) {
-  const haystack = `${error.message || ""} ${error.code || ""} ${error.responseCode || ""} ${error.response || ""}`.toLowerCase();
+  const haystack =
+    `${error.message || ""} ${error.code || ""} ${error.responseCode || ""} ${error.response || ""}`.toLowerCase();
 
-  return TRANSIENT_ERROR_PATTERNS.some((patterns) => haystack.includes(patterns.toLowerCase()))
+  return TRANSIENT_ERROR_PATTERNS.some((patterns) =>
+    haystack.includes(patterns.toLowerCase()),
+  );
+}
+
+export function isProviderWideFailure(error) {
+  if (PROVIDER_WIDE_ERROR_CODES.includes(error.code)) {
+    return true;
+  }
+
+  if (PROVIDER_WIDE_SMTP_CODES.includes(Number(error.responseCode))) {
+    return true;
+  }
+
+  return false;
 }

@@ -1,6 +1,7 @@
 import { Worker } from "bullmq";
 import { dispatchNewsletter } from "./processors/dispatchNewsletter.js";
 import { deliverNewsletter } from "./processors/deliverNewsletter.js";
+import { welcomeSubscriber } from "./processors/welcomeSubscriber.js";
 import connection from "../config/redis-bullmq.js";
 import pool from "../db/db.js";
 import { newsletterEmailQueue } from "../queues/newsletter.queue.js";
@@ -24,6 +25,8 @@ export const newsletterWorker = new Worker(
       return await dispatchNewsletter(job);
     } else if (job.name === "deliver-newsletter") {
       return await deliverNewsletter(job);
+    } else if (job.name === "welcome-subscriber") {
+      return await welcomeSubscriber(job);
     } else {
       throw new Error(`Unknown job name: ${job.name}`);
     }

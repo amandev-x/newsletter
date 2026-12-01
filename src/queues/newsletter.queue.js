@@ -18,7 +18,7 @@ export const newsletterEmailQueue = new Queue("newsletter-emails", {
     attempts: 5,
     backoff: {
       type: "exponential",
-      delay: 2000,
+      delay: 5000,
     },
     removeOnComplete: {
       age: 24 * 3600, // 24 hours

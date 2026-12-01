@@ -11,6 +11,10 @@ const transporter = nodemailer.createTransport({
   },
 });
 
+// export async function verifySmtpConnection() {
+//   return await transporter.verify()
+// }
+
 export async function sendEmail({ recipientEmail, subject, body }) {
   const info = await transporter.sendMail({
     from: `Newsletter Service <${process.env.SMTP_USER}>`,
@@ -25,6 +29,7 @@ export async function sendEmail({ recipientEmail, subject, body }) {
     recipientEmail,
   };
 }
+
 
 try {
   await transporter.verify();

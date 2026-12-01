@@ -5,6 +5,7 @@ import {
   getSubscriptionsCacheKey,
   invalidateUserSubscriptionsCache,
 } from "../cache/subscriptionCache.js";
+import { newsletterEmailQueue } from "../queues/newsletter.queue.js";
 
 const SUBSCRIPTIONS_CACHE_TTL_SECONDS = 120; // 2 Minutes
 
@@ -15,7 +16,7 @@ export const subscribe = async (req, res) => {
 
     // Check whether store exists
     const store = await pool.query(
-      "SELECT owner_id FROM stores WHERE id = $1",
+      "SELECT owner_id, name FROM stores WHERE id = $1",
       [storeId],
     );
 
@@ -43,6 +44,26 @@ export const subscribe = async (req, res) => {
       [id, storeId],
     );
 
+    await newsletterEmailQueue.add(
+      "welcome-subscriber",
+      {
+        storeId,
+        userId: id,
+        recipientEmail: req.user.email,
+        userName: req.user.name || "Subscriber",
+        storeName: store.rows[0].name,
+      },
+      {
+        jobId: `welcome-${storeId}-${id}`,
+        attempts: 3,
+        backoff: {
+          type: "exponential",
+          delay: 5000,
+        },
+        removeOnComplete: 1000,
+        removeOnFail: false,
+      },
+    );
     // Clear stale cached subscription pages for this user
     try {
       await invalidateUserSubscriptionsCache(id);

@@ -43,13 +43,22 @@ export function isTransientFailure(error) {
 }
 
 export function isProviderWideFailure(error) {
-  if (PROVIDER_WIDE_ERROR_CODES.includes(error.code)) {
-    return true;
-  }
-
   if (PROVIDER_WIDE_SMTP_CODES.includes(Number(error.responseCode))) {
     return true;
   }
 
-  return false;
+  const errorDetails = [
+    error.code,
+    error.errno,
+    error.cause?.code,
+    error.message,
+    error.response,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toUpperCase();
+
+  return PROVIDER_WIDE_ERROR_CODES.some((code) =>
+    errorDetails.includes(code),
+  );
 }

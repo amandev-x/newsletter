@@ -20,11 +20,11 @@ let shuttingDown = false;
 // });
 export const newsletterWorker = new Worker(
   "newsletter-emails",
-  async (job) => {
+  async (job, token) => {
     if (job.name === "dispatch-newsletter") {
       return await dispatchNewsletter(job);
     } else if (job.name === "deliver-newsletter") {
-      return await deliverNewsletter(job);
+      return await deliverNewsletter(job, token);
     } else if (job.name === "welcome-subscriber") {
       return await welcomeSubscriber(job);
     } else {
@@ -35,8 +35,8 @@ export const newsletterWorker = new Worker(
     connection,
     concurrency: 10,
     limiter: {
-      max: 20,
-      duration: 1000,
+      max: 1,
+      duration: 2000, // max 1 email every 2 seconds (adjust to 3000-5000ms if Mailtrap still rate-limits)
     },
   },
 );
@@ -90,38 +90,38 @@ newsletterWorker.on("failed", async (job, err) => {
   );
 
   // Mark delivery failed only after retry exhaustion
-  if (
-    job?.name === "deliver-newsletter" &&
-    job.data?.deliveryId &&
-    job.attemptsMade >= (job.opts.attempts ?? 1)
-  ) {
-    try {
-      const { rowCount } = await pool.query(
-        `
-        UPDATE newsletter_deliveries
-        SET status = 'failed',
-            error_message = $2,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = $1 AND status = 'pending'`,
-        [job.data.deliveryId, err?.message ?? String(err)],
-      );
+  // if (
+  //   job?.name === "deliver-newsletter" &&
+  //   job.data?.deliveryId &&
+  //   job.attemptsMade >= (job.opts.attempts ?? 1)
+  // ) {
+  //   try {
+  //     const { rowCount } = await pool.query(
+  //       `
+  //       UPDATE newsletter_deliveries
+  //       SET status = 'failed',
+  //           error_message = $2,
+  //           updated_at = CURRENT_TIMESTAMP
+  //       WHERE id = $1 AND status = 'pending'`,
+  //       [job.data.deliveryId, err?.message ?? String(err)],
+  //     );
 
-      if (rowCount === 1) {
-        console.log(
-          `Delivery ${job.data.deliveryId} exhausted retries and is marked failed in DB`,
-        );
-      } else {
-        console.warn(
-          `Delivery ${job.data.deliveryId} exhausted retries, but no pending row was updated`,
-        );
-      }
-    } catch (dbError) {
-      console.error(
-        "Failed to update exhausted delivery in PostgreSQL:",
-        dbError.message,
-      );
-    }
-  }
+  //     if (rowCount === 1) {
+  //       console.log(
+  //         `Delivery ${job.data.deliveryId} exhausted retries and is marked failed in DB`,
+  //       );
+  //     } else {
+  //       console.warn(
+  //         `Delivery ${job.data.deliveryId} exhausted retries, but no pending row was updated`,
+  //       );
+  //     }
+  //   } catch (dbError) {
+  //     console.error(
+  //       "Failed to update exhausted delivery in PostgreSQL:",
+  //       dbError.message,
+  //     );
+  //   }
+  // }
 });
 
 // Worker-level errors

@@ -116,7 +116,7 @@ app.get("/", (req, res) => {
 async function startServer() {
   try {
     // Read the SQL file
-    const sqlFilePath = "./init-db.sql";
+    const sqlFilePath = new URL("./init-db.sql", import.meta.url);
     const sqlFileContent = fs.readFileSync(sqlFilePath, "utf-8");
 
     // Execute the SQL commands from the file

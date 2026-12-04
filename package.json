@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start:api": "nodemon server.js",
-    "start:worker": "node src/workers/newsletter.worker.js",
+    "start:worker": "nodemon src/workers/newsletter.worker.js",
     "test": "NODE_ENV=test NODE_OPTIONS=--experimental-vm-modules jest --runInBand"
   },
   "keywords": [],

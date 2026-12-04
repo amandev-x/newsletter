@@ -1,10 +1,71 @@
-import { UnrecoverableError } from "bullmq";
+import { UnrecoverableError, DelayedError } from "bullmq";
 import pool from "../../db/db.js";
+import { randomUUID } from "node:crypto";
 import { sendEmail } from "../../services/emailSender.js";
-import { isTransientFailure } from "../../utils/email-errors.js";
-import { isProviderWideFailure } from "../../utils/email-errors.js";
+import {
+  isTransientFailure,
+  isProviderWideFailure,
+} from "../../utils/email-errors.js";
+import {
+  recordProviderFailure,
+  getSendPermission,
+  openCircuitBreaker,
+  recordProviderSuccess,
+  recordProbeSuccess,
+  releaseProbeLock,
+} from "../../utils/email-circuit-breaker.js";
 
-export async function deliverNewsletter(job) {
+const CIRCUIT_OPEN_DELAY = 30_000; // 30 seconds delay before retrying after a provider-wide failure
+const MAX_OUTAGE_WAIT_MS =  5 * 60 * 1000    // 60 * 1000; // 1 minute
+
+async function delayOrFailDuringProviderOutage(
+  job,
+  token,
+  deliveryId,
+  errorMessage,
+) {
+  const now = Date.now();
+  const firstOutageTime = job.data.firstOutageTime ?? now;
+  const outageDuration = now - firstOutageTime;
+
+  if (job.data.firstOutageTime == null) {
+    await job.updateData({ ...job.data, firstOutageTime });
+  }
+
+  if (outageDuration >= MAX_OUTAGE_WAIT_MS) {
+    const failureMessage = `Provider unavailable for more than ${MAX_OUTAGE_WAIT_MS} ms: ${errorMessage}`;
+
+    await pool.query(
+      `
+      UPDATE newsletter_deliveries
+      SET status = 'failed',
+          error_message = $2,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1`,
+      [deliveryId, failureMessage],
+    );
+
+    throw new UnrecoverableError(failureMessage);
+  }
+
+  await pool.query(
+    `
+    UPDATE newsletter_deliveries
+    SET status = 'pending',
+        error_message = $2,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = $1`,
+    [deliveryId, errorMessage],
+  );
+
+  await job.moveToDelayed(now + CIRCUIT_OPEN_DELAY, token);
+  throw new DelayedError(
+    `Provider-wide failure detected. Delaying job for ${CIRCUIT_OPEN_DELAY} ms`,
+  );
+}
+
+export async function deliverNewsletter(job, token) {
+  const probeToken = randomUUID();
   const { newsletterId, storeId, deliveryId, recipientEmail } = job.data;
 
   // 1. Fetch the published newsletter
@@ -22,11 +83,32 @@ export async function deliverNewsletter(job) {
 
   const { subject, body } = rows[0];
 
-  // 2.Mark delivery as processing and increment attempts
+  // 2. Check circuit breaker permission
+  const permission = await getSendPermission(probeToken);
+
+  if (permission === "PROBE") {
+    console.log(new Date().toISOString(), "Probe lock acquired", {
+      jobId: job.id,
+      deliveryId,
+    });
+  }
+
+  if (permission === "BLOCK") {
+    console.log(new Date().toISOString(), job.id, permission);
+    await delayOrFailDuringProviderOutage(
+      job,
+      token,
+      deliveryId,
+      "Circuit breaker is open or another worker is probing SMTP",
+    );
+  }
+
+  const isProbe = permission === "PROBE";
+
+  // 3.Mark delivery as processing
   const { rows: deliveries } = await pool.query(
     `UPDATE newsletter_deliveries
      SET status = 'processing',
-         attempts = attempts + 1,
          error_message = NULL,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
@@ -38,6 +120,9 @@ export async function deliverNewsletter(job) {
   );
 
   if (deliveries.length === 0) {
+    if (isProbe) {
+      await releaseProbeLock(probeToken);
+    }
     return {
       skipped: true,
       reason: "Delivery record not found or already sent",
@@ -45,20 +130,48 @@ export async function deliverNewsletter(job) {
   }
 
   try {
-    // 3. Mailtrap sandbox email delivery
+    // 4. Mailtrap sandbox email delivery
     const deliveryResult = await sendEmail({
       recipientEmail,
       subject,
       body,
     });
 
+    if (job.data.firstOutageTime != null) {
+      const recoveredJobData = { ...job.data };
+      delete recoveredJobData.firstOutageTime;
+
+      try {
+        await job.updateData(recoveredJobData);
+      } catch (error) {
+        console.error(
+          "Failed to clear firstOutageTime after successful delivery:",
+          error.message,
+        );
+      }
+    }
+
+    try {
+      if (isProbe) {
+        await recordProbeSuccess(probeToken);
+      } else {
+        await recordProviderSuccess();
+      }
+    } catch (error) {
+      console.error(
+        "Failed to update circuit breaker after successful delivery:",
+        error.message,
+      );
+    }
+
     await pool.query(
       `
     UPDATE newsletter_deliveries
       SET status = 'sent',
-        sent_at = CURRENT_TIMESTAMP,
-        error_message = NULL,
-        updated_at = CURRENT_TIMESTAMP
+          attempts = attempts + 1,
+          sent_at = CURRENT_TIMESTAMP,
+          error_message = NULL,
+          updated_at = CURRENT_TIMESTAMP
     WHERE id = $1`,
       [deliveryId],
     );
@@ -67,26 +180,80 @@ export async function deliverNewsletter(job) {
       success: deliveryResult.success,
       sentTo: recipientEmail,
       newsletterId,
-      attempts: deliveries[0].attempts,
+      attempts: deliveries[0].attempts + 1,
       messageId: deliveryResult.messageId,
     };
   } catch (error) {
     const isTransient = isTransientFailure(error);
     const isProviderWide = isProviderWideFailure(error);
 
-    await pool.query(
-      `
-        UPDATE newsletter_deliveries
-         SET status = $2, error_message = $3,
-         updated_at = CURRENT_TIMESTAMP
-        WHERE id = $1`,
-      [deliveryId, isTransient ? "pending" : "failed", error.message],
-    );
+    console.log({
+      code: error.code,
+      responseCode: error.responseCode,
+      message: error.message,
+      isTransient,
+      isProviderWide,
+    });
 
-    if (!isTransient) {
-      throw new UnrecoverableError(error.message);
+    // 1. Provider-wide failure first
+    if (isProviderWide) {
+      try {
+        if (isProbe) {
+          await openCircuitBreaker(probeToken);
+        } else {
+          await recordProviderFailure();
+        }
+      } catch (breakerError) {
+        console.error(
+          "Failed to update circuit breaker state:",
+          breakerError.message,
+        );
+      }
+
+      await delayOrFailDuringProviderOutage(
+        job,
+        token,
+        deliveryId,
+        error.message,
+      );
     }
 
-    throw error;
+    // 2. If it's a transient failure, we can retry
+    if (isTransient) {
+      if (isProbe) {
+        await releaseProbeLock(probeToken);
+      }
+      await pool.query(
+        `
+        UPDATE newsletter_deliveries
+         SET status = 'pending',
+             attempts = attempts + 1,
+             error_message = $2,
+         updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1`,
+        [deliveryId, error.message],
+      );
+
+      throw error;
+    }
+
+    if (isProbe) {
+      await releaseProbeLock(probeToken);
+    }
+
+    await pool.query(
+      `
+      UPDATE newsletter_deliveries
+      SET status = 'failed',
+          attempts = attempts + 1,
+          error_message = $2,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1`,
+      [deliveryId, error.message],
+    );
+
+    throw new UnrecoverableError(
+      `Non-transient error occurred: ${error.message}. Marking delivery as failed.`,
+    );
   }
 }

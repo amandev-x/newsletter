@@ -5,6 +5,7 @@ import { sendEmail } from "../../services/emailSender.js";
 import {
   isTransientFailure,
   isProviderWideFailure,
+  isPermanentFailure,
 } from "../../utils/email-errors.js";
 import {
   recordProviderFailure,
@@ -237,10 +238,15 @@ export async function deliverNewsletter(job, token) {
       throw error;
     }
 
-    if (isProbe) {
-      await releaseProbeLock(probeToken);
-    }
+    // if (isProbe) {
+    //   await releaseProbeLock(probeToken);
+    // }
 
+    // 3. If it's a permanent failure, mark the delivery as failed and throw an unrecoverable error
+    if (isPermanentFailure(error)) {
+      if (isProbe) {
+        await releaseProbeLock(probeToken);
+      }
     await pool.query(
       `
       UPDATE newsletter_deliveries
@@ -253,7 +259,8 @@ export async function deliverNewsletter(job, token) {
     );
 
     throw new UnrecoverableError(
-      `Non-transient error occurred: ${error.message}. Marking delivery as failed.`,
+      `Permanent error occurred: ${error.message}. Marking delivery as failed.`,
     );
   }
+}
 }

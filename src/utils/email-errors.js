@@ -10,6 +10,7 @@ const TRANSIENT_ERROR_PATTERNS = [
   "socket hang up",
   "rate limit",
   "too many messages",
+  "too many emails per second",
   "421 ",
   "450 ",
   "451 ",
@@ -61,4 +62,8 @@ export function isProviderWideFailure(error) {
   return PROVIDER_WIDE_ERROR_CODES.some((code) =>
     errorDetails.includes(code),
   );
+}
+
+export function isPermanentFailure(error) {
+  return !isTransientFailure(error) && !isProviderWideFailure(error);
 }
